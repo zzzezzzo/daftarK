@@ -93,7 +93,12 @@ class walletController extends Controller
                     CustomerTransaction::create([
                         'customer_id' => $customerId,
                         'amount' => $paymentAmount,
-                        'type' => 'payment'
+                        'type' => 'payment',
+                        'description' => 'دفع من المحفظة',
+                        'transaction_date' => now(),
+                        'reference_id' => $invoice->id,
+                        'reference_type' => 'invoice',
+                        'method' => 'wallet',
                     ]);
 
                 } else {
@@ -108,7 +113,12 @@ class walletController extends Controller
                     CustomerTransaction::create([
                         'customer_id' => $customerId,
                         'amount' => $paymentAmount,
-                        'type' => 'payment'
+                        'type' => 'payment',
+                        'description' => 'دفع من المحفظة',
+                        'transaction_date' => now(),
+                        'reference_id' => $invoice->id,
+                        'reference_type' => 'invoice',
+                        'method' => 'wallet',
                     ]);
 
                     $wallet->balance = 0;

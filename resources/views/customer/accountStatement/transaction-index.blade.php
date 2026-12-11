@@ -218,7 +218,7 @@
                                         </span>
                                     </td>
                                     <td class="p-4 text-right font-bold">
-                                        @if($transaction->type == 'sale')
+                                        @if($transaction->type == 'sale' || $transaction->type == 'deposit')
                                             <span class="text-blue-600 dark:text-blue-400">+{{ number_format($transaction->amount, 2) }} ج.م</span>
                                         @elseif($transaction->type == 'return')
                                             <span class="text-orange-600 dark:text-orange-400">-{{ number_format($transaction->amount, 2) }} ج.م</span>
@@ -244,6 +244,14 @@
                                                    title="حذف">
                                                 <i class="bi bi-trash3"></i>
                                             </button>
+                                            @if($transaction->can_print_receipt)
+                                                <a href="{{ route('customerAccountStatement.paymentReceipt', [$customer->id, $transaction->id]) }}"
+                                                   target="_blank"
+                                                   class="p-2 bg-green-100 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-lg hover:bg-green-200 dark:hover:bg-green-800/30 transition-colors"
+                                                   title="طباعة إيصال استلام">
+                                                    <i class="bi bi-printer"></i>
+                                                </a>
+                                            @endif
                                         </div>
                                     </td>
                                 </tr>

@@ -17,6 +17,14 @@
                             <a href="{{ route('customerAccountStatement.create', $customer->id) }}" class="ui-btn-ghost">
                                 <i class="bi bi-plus-lg"></i><span>فاتورة جديدة</span>
                             </a>
+                            <a href="{{ route('customerAccountStatement.report', array_merge(['id' => $customer->id], request()->only(['from_date', 'to_date']))) }}"
+                               target="_blank"
+                               class="ui-btn-ghost">
+                                <i class="bi bi-file-earmark-text"></i><span>تقرير حسابي</span>
+                            </a>
+                            <a href="{{ route('customerAccountStatement.transactionIndex', $customer->id) }}" class="ui-btn-ghost">
+                                <i class="bi bi-arrow-left-right"></i><span>سجل المعاملات</span>
+                            </a>
                             @if($customer->phone)
                                 <form action="{{ route('customerAccountStatement.whatsapp', $customer->id) }}" method="GET" target="_blank" class="inline-flex items-center gap-2">
                                     <input type="month" name="month" value="{{ request('month', now()->format('Y-m')) }}"

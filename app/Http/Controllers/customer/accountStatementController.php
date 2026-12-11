@@ -23,6 +23,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use RealRashid\SweetAlert\Facades\Alert;
 
 class accountStatementController extends Controller
@@ -37,6 +38,235 @@ class accountStatementController extends Controller
         $invoices = $query->orderBy('created_at', 'desc')->paginate(20)->withQueryString();
 
         return view('customer.accountStatement.index', compact('customer','invoices', 'remaining_amount'));
+    }
+
+    /**
+     * Independent printable financial account statement for a customer.
+     */
+    public function report($id, Request $request)
+    {
+        $customer = Customer::with('wallet')->findOrFail($id);
+        $reportSubmitted = $request->boolean('report_submitted');
+        $invoices = collect();
+        $debitTotal = 0;
+        $creditTotal = 0;
+        $quantityTotal = 0;
+        $operationCount = 0;
+        $openingBalance = 0;
+        $endingBalance = 0;
+        $ledgerMovements = collect();
+
+        if ($reportSubmitted) {
+            $query = $customer->invoices()->with(['items.product']);
+
+            if ($request->filled('from_date') && $request->filled('to_date')) {
+                $query->whereBetween('date', [$request->from_date, $request->to_date]);
+            } elseif ($request->filled('from_date')) {
+                $query->whereDate('date', '>=', $request->from_date);
+            } elseif ($request->filled('to_date')) {
+                $query->whereDate('date', '<=', $request->to_date);
+            }
+
+            $invoices = $query->orderBy('date')->orderBy('id')->get();
+
+            foreach ($invoices as $invoice) {
+                $quantityTotal += (float) $invoice->items->sum('quantity');
+            }
+
+            $returnInvoiceIds = $customer->invoices()
+                ->where('type', 'return')
+                ->pluck('id')
+                ->map(static fn ($invoiceId) => (int) $invoiceId)
+                ->all();
+
+            $transactionsQuery = $customer->transactions()
+                ->whereIn('type', ['payment', 'sale', 'return']);
+            $transactionDateColumn = Schema::hasColumn('customer_transactions', 'transaction_date')
+                ? 'transaction_date'
+                : 'created_at';
+
+            $transactionsQuery->where(function ($dateQuery) use ($request, $transactionDateColumn) {
+                if ($request->filled('from_date') && $request->filled('to_date')) {
+                    $start = $request->from_date;
+                    $end = $request->to_date.' 23:59:59';
+                    $dateQuery->whereBetween($transactionDateColumn, [$start, $end]);
+
+                    if ($transactionDateColumn === 'transaction_date') {
+                        $dateQuery->orWhere(function ($fallbackQuery) use ($start, $end) {
+                            $fallbackQuery->whereNull('transaction_date')
+                                ->whereBetween('created_at', [$start, $end]);
+                        });
+                    }
+                } elseif ($request->filled('from_date')) {
+                    $start = $request->from_date;
+                    $dateQuery->whereDate($transactionDateColumn, '>=', $start);
+
+                    if ($transactionDateColumn === 'transaction_date') {
+                        $dateQuery->orWhere(function ($fallbackQuery) use ($start) {
+                            $fallbackQuery->whereNull('transaction_date')
+                                ->whereDate('created_at', '>=', $start);
+                        });
+                    }
+                } elseif ($request->filled('to_date')) {
+                    $end = $request->to_date;
+                    $dateQuery->whereDate($transactionDateColumn, '<=', $end);
+
+                    if ($transactionDateColumn === 'transaction_date') {
+                        $dateQuery->orWhere(function ($fallbackQuery) use ($end) {
+                            $fallbackQuery->whereNull('transaction_date')
+                                ->whereDate('created_at', '<=', $end);
+                        });
+                    }
+                }
+            });
+
+            $transactions = $transactionsQuery->get();
+            $ledgerMovements = $this->buildCustomerLedgerMovements($invoices, $transactions, $returnInvoiceIds);
+
+            if ($request->filled('from_date')) {
+                $openingInvoices = $customer->invoices()
+                    ->whereDate('date', '<', $request->from_date)
+                    ->get();
+                $openingTransactionsQuery = $customer->transactions()
+                    ->whereIn('type', ['payment', 'sale', 'return']);
+                $openingDate = $request->from_date;
+                $openingTransactionsQuery->where(function ($dateQuery) use ($transactionDateColumn, $openingDate) {
+                    $dateQuery->whereDate($transactionDateColumn, '<', $openingDate);
+
+                    if ($transactionDateColumn === 'transaction_date') {
+                        $dateQuery->orWhere(function ($fallbackQuery) use ($openingDate) {
+                            $fallbackQuery->whereNull('transaction_date')
+                                ->whereDate('created_at', '<', $openingDate);
+                        });
+                    }
+                });
+                $openingTransactions = $openingTransactionsQuery->get();
+                $openingMovements = $this->buildCustomerLedgerMovements(
+                    $openingInvoices,
+                    $openingTransactions,
+                    $returnInvoiceIds
+                );
+                $openingBalance = $openingMovements->sum(
+                    static fn (array $movement) => $movement['debit'] - $movement['credit']
+                );
+            }
+
+            $debitTotal = (float) $ledgerMovements->sum('debit');
+            $creditTotal = (float) $ledgerMovements->sum('credit');
+            $operationCount = $ledgerMovements->count();
+            $runningBalance = $openingBalance;
+            foreach ($ledgerMovements as $index => $movement) {
+                $runningBalance += $movement['debit'] - $movement['credit'];
+                $movement['balance'] = $runningBalance;
+                $ledgerMovements->put($index, $movement);
+            }
+            $endingBalance = $runningBalance;
+        }
+
+        $includeItems = $request->boolean('include_items');
+        $includeSummary = $request->boolean('include_summary');
+
+        return view('customer.accountStatement.report', compact(
+            'customer',
+            'reportSubmitted',
+            'debitTotal',
+            'creditTotal',
+            'quantityTotal',
+            'operationCount',
+            'openingBalance',
+            'endingBalance',
+            'ledgerMovements',
+            'includeItems',
+            'includeSummary'
+        ));
+    }
+
+    /**
+     * Combine invoices and customer account transactions into chronological debit/credit movements.
+     *
+     * @param  Collection<int, CustomerInvoice>  $invoices
+     * @param  Collection<int, CustomerTransaction>  $transactions
+     * @param  array<int>  $returnInvoiceIds
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function buildCustomerLedgerMovements(
+        Collection $invoices,
+        Collection $transactions,
+        array $returnInvoiceIds
+    ): Collection {
+        $movements = collect();
+
+        foreach ($invoices as $invoice) {
+            $isReturn = $invoice->type === 'return';
+            $date = \Illuminate\Support\Carbon::parse($invoice->date)->startOfDay();
+            $movements->push([
+                'id' => (int) $invoice->id,
+                'timestamp' => $date->getTimestamp(),
+                'priority' => 0,
+                'date' => $date,
+                'document_type' => $isReturn ? 'فاتورة مرتجع' : 'فاتورة مبيعات',
+                'document_number' => $invoice->invoice_number,
+                'description' => $isReturn ? 'مرتجع منتجات' : 'مبيعات للعميل',
+                'reference' => '',
+                'debit' => $isReturn ? 0.0 : (float) $invoice->total_amount,
+                'credit' => $isReturn ? (float) $invoice->total_amount : 0.0,
+                'invoice' => $invoice,
+            ]);
+        }
+
+        foreach ($transactions as $transaction) {
+            if ($transaction->reference_type === 'return_credit') {
+                continue;
+            }
+
+            $type = $transaction->type;
+            $isCashRefund = $type === 'payment' && (
+                $transaction->reference_type === 'treasury_payment'
+                || in_array((int) $transaction->reference_id, $returnInvoiceIds, true)
+                || strpos((string) $transaction->description, 'إرجاع نقدي') !== false
+            );
+            $debit = $type === 'sale' || $isCashRefund;
+            $credit = $type === 'return' || ($type === 'payment' && ! $isCashRefund);
+            $amount = (float) $transaction->amount;
+
+            if ((! $debit && ! $credit) || $amount <= 0) {
+                continue;
+            }
+
+            $date = \Illuminate\Support\Carbon::parse(
+                $transaction->transaction_date ?: $transaction->created_at
+            );
+            $documentType = match (true) {
+                $type === 'sale' => 'فاتورة مبيعات',
+                $type === 'return' => 'فاتورة مرتجع',
+                $isCashRefund => 'سند صرف',
+                default => 'سند قبض',
+            };
+            $movements->push([
+                'id' => (int) $transaction->id,
+                'timestamp' => $date->getTimestamp(),
+                'priority' => 1,
+                'date' => $date,
+                'document_type' => $documentType,
+                'document_number' => 'TX-'.$transaction->id,
+                'description' => $transaction->description ?: match ($type) {
+                    'sale' => 'بيع',
+                    'return' => 'مرتجع',
+                    default => $isCashRefund ? 'رد نقدي للعميل' : 'دفعة من العميل',
+                },
+                'reference' => $transaction->reference_type === 'invoice' && $transaction->reference_id
+                    ? 'مرجع فاتورة #'.$transaction->reference_id
+                    : '',
+                'debit' => $debit ? $amount : 0.0,
+                'credit' => $credit ? $amount : 0.0,
+                'invoice' => null,
+            ]);
+        }
+
+        return $movements->sort(static function (array $left, array $right): int {
+            return [$left['timestamp'], $left['priority'], $left['id']]
+                <=> [$right['timestamp'], $right['priority'], $right['id']];
+        })->values();
     }
 
     /**
@@ -500,6 +730,26 @@ XML;
         
         // Preserve query parameters in pagination
         $transactions->appends($request->query());
+
+        $invoiceIds = $transactions->getCollection()
+            ->where('reference_type', 'invoice')
+            ->pluck('reference_id')
+            ->filter()
+            ->unique()
+            ->values();
+        $returnInvoiceIds = $customer->invoices()
+            ->where('type', 'return')
+            ->whereIn('id', $invoiceIds)
+            ->pluck('id')
+            ->map(static fn ($invoiceId) => (int) $invoiceId)
+            ->all();
+
+        foreach ($transactions as $transaction) {
+            $transaction->setAttribute(
+                'can_print_receipt',
+                $this->isPrintableCustomerReceipt($transaction, $returnInvoiceIds)
+            );
+        }
         
         // Calculate balance from all transactions (not just paginated)
         $allTransactions = $customer->transactions()->get();
@@ -509,6 +759,49 @@ XML;
         $balance = ($totalSales - $totalReturns) - $totalPayments;
         
         return view('customer.accountStatement.transaction-index', compact('customer','transactions','balance','totalSales','totalReturns','totalPayments'));
+    }
+
+    public function paymentReceipt($customerId, $transactionId)
+    {
+        $customer = Customer::findOrFail($customerId);
+        $transaction = $customer->transactions()->findOrFail($transactionId);
+        $returnInvoiceIds = [];
+
+        if ($transaction->reference_type === 'invoice' && $transaction->reference_id) {
+            $returnInvoiceIds = $customer->invoices()
+                ->where('type', 'return')
+                ->whereKey($transaction->reference_id)
+                ->pluck('id')
+                ->map(static fn ($invoiceId) => (int) $invoiceId)
+                ->all();
+        }
+
+        abort_unless($this->isPrintableCustomerReceipt($transaction, $returnInvoiceIds), 404);
+
+        return view('customer.accountStatement.payment-receipt', compact('customer', 'transaction'));
+    }
+
+    /**
+     * @param  array<int>  $returnInvoiceIds
+     */
+    private function isPrintableCustomerReceipt(CustomerTransaction $transaction, array $returnInvoiceIds): bool
+    {
+        $description = (string) $transaction->description;
+
+        if ($transaction->reference_type === 'treasury_payment') {
+            return false;
+        }
+
+        if ($transaction->type === 'deposit') {
+            return $transaction->reference_type === 'wallet_deposit';
+        }
+
+        return $transaction->type === 'payment'
+            && strpos($description, 'إرجاع نقدي') === false
+            && ! (
+                $transaction->reference_type === 'invoice'
+                && in_array((int) $transaction->reference_id, $returnInvoiceIds, true)
+            );
     }
     
     public function create($id){
@@ -710,8 +1003,10 @@ XML;
                         'type' => 'payment',
                         'amount' => $walletPayment,
                         'description' => 'دفع من المحفظة',
+                        'transaction_date' => now(),
                         'reference_id' => $invoice->id,
                         'reference_type' => 'invoice',
+                        'method' => 'wallet',
                     ]);
                 }
     
@@ -721,8 +1016,10 @@ XML;
                         'type' => 'payment',
                         'amount' => $cashPayment,
                         'description' => $request->type === 'payment' ? 'دفعة نقدية' : 'إرجاع نقدي',
+                        'transaction_date' => now(),
                         'reference_id' => $invoice->id,
                         'reference_type' => 'invoice',
+                        'method' => 'cash',
                     ]);
                 }
     
@@ -893,11 +1190,13 @@ XML;
                     $wallet->decrement('balance', $walletPayment);
                     CustomerTransaction::create([
                         'customer_id' => $customer->id,
-                        'customer_invoice_id' => $invoice->id,
                         'type' => 'payment',
                         'amount' => $walletPayment,
                         'description' => 'دفع من المحفظة',
+                        'transaction_date' => now(),
+                        'reference_id' => $invoice->id,
                         'reference_type' => 'invoice',
+                        'method' => 'wallet',
                     ]);
                 }
             }
@@ -934,11 +1233,13 @@ XML;
             if ($cashPayment > 0) {
                 CustomerTransaction::create([
                     'customer_id' => $customer->id,
-                    'customer_invoice_id' => $invoice->id,
                     'type' => 'payment',
                     'amount' => $cashPayment,
-                    'description' => 'دفعة نقدية',
+                    'description' => $request->type === 'payment' ? 'دفعة نقدية' : 'إرجاع نقدي',
+                    'transaction_date' => now(),
+                    'reference_id' => $invoice->id,
                     'reference_type' => 'invoice',
+                    'method' => 'cash',
                 ]);
             }
         });

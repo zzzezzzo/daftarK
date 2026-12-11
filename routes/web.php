@@ -88,6 +88,7 @@ Route::middleware(['auth', 'is_admin:admin'])->group(function () {
     Route::delete('/customer/{id}', [customerController::class, 'destroy'])->name('customer.destroy');
     // customer account mangement
     Route::get('/customer/{id}/accountStatement',[accountStatementController::class, 'index'])->name('customerAccountStatement.index');
+    Route::get('/customer/{id}/accountStatement/report',[accountStatementController::class, 'report'])->name('customerAccountStatement.report');
     Route::get('/customer/{id}/accountStatement/export/excel', [accountStatementController::class, 'exportInvoicesExcel'])->name('customerAccountStatement.export.excel');
     Route::get('/customer/{id}/accountStatement/whatsapp', [accountStatementController::class, 'whatsappMonthlyStatement'])->name('customerAccountStatement.whatsapp');
     Route::get('/customer/{id}/accountStatement/transactions',[accountStatementController::class, 'transactionIndex'])->name('customerAccountStatement.transactionIndex');
@@ -95,6 +96,7 @@ Route::middleware(['auth', 'is_admin:admin'])->group(function () {
     Route::post('/customer/{id}/accountStatement/create',[accountStatementController::class, 'store'])->name('customerAccountStatement.store');
     Route::get('/customer/{id}/accountStatement/transaction/create',[accountStatementController::class,'createTransaction'])->name('customerAccountStatement.createTransaction');
     Route::post('/customer/{id}/accountStatement/transaction',[accountStatementController::class, 'storeTransaction'])->name('customerAccountStatement.storeTransaction');
+    Route::get('/customer/{id}/accountStatement/transaction/{transactionId}/receipt', [accountStatementController::class, 'paymentReceipt'])->name('customerAccountStatement.paymentReceipt');
     Route::get('/customer/{id}/accountStatement/{invoiceId}/edit', [accountStatementController::class, 'edit'])->name('customerAccountStatement.edit');
     Route::get('/customer/{id}/accountStatement/{invoiceId}/show', [accountStatementController::class, 'show'])->name('customerAccountStatement.show');
     Route::put('/customer/{id}/accountStatement/{invoiceId}', [accountStatementController::class, 'update'])->name('customerAccountStatement.update');
